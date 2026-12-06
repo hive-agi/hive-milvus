@@ -6,26 +6,105 @@
    `install!` puts one in milvus-clj's client slot (the slot `connect!` fills
    with a real transport) and a matching IEmbedder in hive-milvus's embedding
    port; `uninstall!` restores both."
-  (:require [clojure.string :as str]
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
             [hive-milvus.embed.fake :as fake-embed]
             [hive-milvus.embed.port :as port]
             [hive-milvus.store.index :as index]
-            [milvus-clj.client :as client]
-            [milvus-clj.api]))
+            [milvus-clj.api]
+            [milvus-clj.client :as client]))
 
 (def collection
   "The single collection the fake embedder routes every type to."
   "hive_mcp_memory")
 
-(defn- id-filter
-  "The id a scalar filter of the form `id == \"x\"` selects, or nil for any
-   other filter. Plain string slicing, no regex."
+(defn- like-pattern
+  "Milvus LIKE on a VarChar: % is any span, _ one character. Other regex
+   metacharacters are literal. This deliberately matches the serialized tags
+   column, not an idealised tag set."
+  [pattern]
+  (re-pattern
+   (str "(?s)"
+        (apply str (map #(case %
+                          \% ".*"
+                          \_ "."
+                          (java.util.regex.Pattern/quote (str %)))
+                        pattern)))))
+
+(defn- scalar-predicate
+  "Compile the VarChar filters emitted by store.schema/build-filter-expr,
+   expiry/duplicate lookups, and the id walkers. Boolean precedence is
+   not > and > or; quoted strings are data, never evaluated. Ranges compare
+   strings, as Milvus does for id and ISO timestamps. Reject unknown syntax
+   rather than match all rows."
   [filter-expr]
-  (let [prefix "id == \""]
-    (when (and (string? filter-expr)
-               (str/starts-with? filter-expr prefix)
-               (str/ends-with? filter-expr "\""))
-      (subs filter-expr (count prefix) (dec (count filter-expr))))))
+  (if (str/blank? filter-expr)
+    (constantly true)
+    (let [tokens (volatile! (map second (re-seq #"\s*(\"(?:\\.|[^\"\\])*\"|==|!=|>=|<=|[><()\[\],]|[a-z_]+|\S)"
+                                              filter-expr)))]
+      (letfn [(unsupported! []
+                (throw (ex-info "Unsupported fake Milvus scalar filter"
+                                {:filter filter-expr :token (first @tokens)})))
+              (pop! []
+                (let [token (first @tokens)]
+                  (vswap! tokens rest)
+                  token))
+              (accept! [token]
+                (when (= token (first @tokens))
+                  (pop!)
+                  true))
+              (expect! [token]
+                (or (accept! token) (unsupported!)))
+              (literal! []
+                (if (some->> (first @tokens) (re-matches #"\"(?:\\.|[^\"\\])*\""))
+                  (json/read-str (pop!))
+                  (unsupported!)))
+              (values! []
+                (expect! "[")
+                (if (accept! "]")
+                  #{}
+                  (loop [values #{(literal!)}]
+                    (if (accept! ",")
+                      (recur (conj values (literal!)))
+                      (do (expect! "]") values)))))
+              (comparison! []
+                (let [field (keyword (pop!))
+                      _ (when-not (#{:id :type :project_id :tags :expires
+                                     :content_hash :created :updated} field)
+                          (unsupported!))
+                      op (pop!)
+                      pred (case op
+                             "in" (let [values (values!)] #(contains? values %))
+                             "like" (let [pattern (like-pattern (literal!))]
+                                      #(boolean (re-matches pattern %)))
+                             (let [value (literal!)]
+                               (case op
+                                 "==" #(= % value)
+                                 "!=" #(not= % value)
+                                 ">" #(pos? (compare % value))
+                                 ">=" #(not (neg? (compare % value)))
+                                 "<" #(neg? (compare % value))
+                                 "<=" #(not (pos? (compare % value)))
+                                 (unsupported!))))]
+                  #(pred (get % field ""))))
+              (atom! []
+                (cond
+                  (accept! "not") (complement (atom!))
+                  (accept! "(") (let [pred (or!)] (expect! ")") pred)
+                  :else (comparison!)))
+              (and! []
+                (loop [left (atom!)]
+                  (if (accept! "and")
+                    (let [right (atom!)] (recur #(and (left %) (right %))))
+                    left)))
+              (or! []
+                (loop [left (and!)]
+                  (if (accept! "or")
+                    (let [right (and!)] (recur #(or (left %) (right %))))
+                    left)))]
+        (let [pred (or!)]
+          (when (seq @tokens) (unsupported!))
+          pred)))))
 
 (defn- missing! [coll]
   (throw (ex-info (str "collection not found[collection=" coll "]") {:status 100})))
@@ -50,12 +129,13 @@
     (let [rows (rows-of db coll)]
       (into [] (keep rows) ids)))
   (-query [_ coll _q] (rows-of db coll) [])
-  (-query-scalar [_ coll {:keys [filter limit]}]
+  (-query-scalar [_ coll {:keys [limit output-fields] filter-expr :filter}]
     (let [rows (rows-of db coll)
-          hits (if-let [id (id-filter filter)]
-                 (keep rows [id])
-                 (vals rows))]
-      (vec (cond->> hits limit (take limit)))))
+          pred (scalar-predicate filter-expr)
+          hits (sort-by :id (filter pred (vals rows)))
+          fields (when (seq output-fields) (conj (mapv keyword output-fields) :id))]
+      (mapv #(if fields (select-keys % fields) %)
+            (cond->> hits limit (take limit)))))
   (-close [_] nil)
 
   client/IMilvusAdmin
