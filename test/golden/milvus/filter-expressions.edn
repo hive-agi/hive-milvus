@@ -1,10 +1,10 @@
 {:type-only "type == \"decision\"",
  :project-id "project_id == \"hive-mcp\"",
  :project-ids "project_id in [\"hive-mcp\", \"hive-test\"]",
- :with-tags "tags like \"%migration%\" and tags like \"%kg%\"",
- :exclude-tags "not (tags like \"%carto%\")",
+ :with-tags "tags like \"%\\\"migration\\\"%\" and tags like \"%\\\"kg\\\"%\"",
+ :exclude-tags "not (tags like \"%\\\"carto\\\"%\")",
  :with-expiry
  "type == \"note\" and (expires == \"\" or expires > \"2026-01-01T00:00Z[UTC]\")",
  :empty nil,
  :combined
- "type == \"decision\" and project_id == \"hive-mcp\" and tags like \"%architecture%\" and not (tags like \"%deprecated%\") and (expires == \"\" or expires > \"2026-01-01T00:00Z[UTC]\")"}
+ "type == \"decision\" and project_id == \"hive-mcp\" and tags like \"%\\\"architecture\\\"%\" and not (tags like \"%\\\"deprecated\\\"%\") and (expires == \"\" or expires > \"2026-01-01T00:00Z[UTC]\")"}
