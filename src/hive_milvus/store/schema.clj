@@ -204,6 +204,18 @@
   (or (str/blank? prefix)
       (str/starts-with? (str (or (:content_hash row) (:content-hash row))) prefix)))
 
+(defn tag-like-literal
+  "The Milvus LIKE string literal matching one WHOLE `tag` inside the JSON text
+   `tags->str` stores: the tag with its JSON quotes. A backslash of the stored
+   JSON is matched by the one-character wildcard, and an escaped slash also in
+   its plain form. A `%` or `_` inside the tag stays a wildcard."
+  [tag]
+  (let [stored (-> (json/write-str tag)
+                   (str/replace "\\/" "%/")
+                   (str/replace "\\" "_")
+                   (str/replace "\"" "\\\""))]
+    (str "\"%" stored "%\"")))
+
 (defn build-filter-expr
   "Build a Milvus boolean filter expression from query opts.
    `:created-after` / `:updated-after` (ISO-8601 strings) become server-side
@@ -235,10 +247,10 @@
                   (conj (str "content_hash like \"" hash-lit "%\""))
 
                   (and tags (seq tags))
-                  (into (map (fn [t] (str "tags like \"%" t "%\"")) tags))
+                  (into (map (fn [t] (str "tags like " (tag-like-literal t))) tags))
 
                   (and exclude-tags (seq exclude-tags))
-                  (into (map (fn [t] (str "not (tags like \"%" t "%\")")) exclude-tags))
+                  (into (map (fn [t] (str "not (tags like " (tag-like-literal t) ")")) exclude-tags))
 
                   created-after
                   (conj (str "created > \"" created-after "\""))
