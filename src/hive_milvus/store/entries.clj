@@ -671,12 +671,15 @@
         (lookup/known-collections config-atom))))))
 
 (defn search-context
-  "The live collaborators a semantic search runs against."
-  [config-atom]
-  (search-pipeline/context
-    {:resolver (search-target/default-resolver config-atom)
-     :embedder (search-boundary/collection-embedder)
-     :searcher (search-boundary/milvus-vector-search)}))
+  "The live collaborators a semantic search runs against. `:query-template` of
+   OPTS is the caller's query template; without one the query is embedded as
+   given."
+  ([config-atom] (search-context config-atom nil))
+  ([config-atom {:keys [query-template]}]
+   (search-pipeline/context
+     {:resolver (search-target/default-resolver config-atom)
+      :embedder (search-boundary/collection-embedder query-template)
+      :searcher (search-boundary/milvus-vector-search)})))
 
 (defn search-with
   "Search entries, best first. Any failed target returns an error Result
@@ -691,10 +694,12 @@
 (defn search-similar
   "Semantic search. Returns entries, best first. A target that failed (a
    timeout included) makes the result an error Result (see `search-with`),
-   never an empty match vector. `:output-fields` narrows the columns read."
+   never an empty match vector. `:output-fields` narrows the columns read;
+   `:query-template` names the template the query is shaped with before it is
+   embedded (absent: embedded as given)."
   [config-atom query-text opts]
   (resilient config-atom
-    (search-with (search-context config-atom) query-text opts)))
+    (search-with (search-context config-atom opts) query-text opts)))
 
 (defn supports-semantic-search? [config-atom] (boolean (some port/provider-available-for? (lookup/known-collections config-atom))))
 

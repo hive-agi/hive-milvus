@@ -17,7 +17,8 @@
    be threaded on as if it were a provider or a chain."
   (:require [hive-addon.host :as host]
             [hive-dsl.result :as r]
-            [hive-milvus.embed.port :as port]))
+            [hive-milvus.embed.port :as port]
+            [taoensso.timbre :as log]))
 
 ;; =============================================================================
 ;; Host services
@@ -134,6 +135,30 @@
     (provider-available-for? collection-name))
   (-collection-backed? [_ collection-name]
     (collection-backed? collection-name)))
+
+(defonce ^:private unshaped-warned
+  ;; [collection template] pairs already reported as embedded unshaped.
+  (atom #{}))
+
+(defn- embed-unshaped
+  "Embed TEXT as given because the host has no query templates; one warning
+   per process, collection and template."
+  [collection-name template text]
+  (let [k          [collection-name template]
+        [before _] (swap-vals! unshaped-warned conj k)]
+    (when-not (contains? before k)
+      (log/warn "query template" template "NOT applied, query sent as given: collection"
+                collection-name "- this host has no hive-mcp.embeddings.query"))
+    (embed-for-collection collection-name text)))
+
+(host/defsoft embed-query-for-collection
+  'hive-mcp.embeddings.query/embed-query-for-collection
+  :absent embed-unshaped)
+
+(extend-type HiveMcpEmbedder
+  port/IEmbedderQuery
+  (-embed-query [_ collection-name template text]
+    (embed-query-for-collection collection-name template text)))
 
 (host/defsoft embed-batch-active
   'hive-mcp.embeddings.active/embed-batch

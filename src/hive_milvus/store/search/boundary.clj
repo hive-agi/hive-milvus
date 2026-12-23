@@ -52,11 +52,11 @@
             (some? (:distance row)) (update :distance #(score->distance metric %))))
         rows))
 
-(defrecord CollectionEmbedder []
+(defrecord CollectionEmbedder [query-template]
   IQueryEmbedder
   (-embed [_ target text]
     (r/let-ok [query-vec (r/try-effect* :search/embed-failed
-                           (port/embed-text (:collection target) text))]
+                           (port/embed-query (:collection target) query-template text))]
       ;; A vector of the wrong width is not a degraded answer, it is a wrong one:
       ;; fail loudly rather than search a space we were not embedded into.
       (let [expected (naming/dim-of (:collection target))
@@ -107,7 +107,11 @@
       (r/ok (vec (take limit rows)))
       (r/err :search/milvus-query-failed {:collection (:collection target)}))))
 
-(defn collection-embedder [] (->CollectionEmbedder))
+(defn collection-embedder
+  "Embeds a query into each target's collection, shaped with QUERY-TEMPLATE
+   when the caller named one; the text as given otherwise."
+  ([] (collection-embedder nil))
+  ([query-template] (->CollectionEmbedder query-template)))
 (defn milvus-vector-search [] (->MilvusVectorSearch))
 (defn stub-embedder [vec-by-space] (->StubEmbedder vec-by-space))
 (defn stub-vector-search [rows-by-collection] (->StubVectorSearch rows-by-collection))
