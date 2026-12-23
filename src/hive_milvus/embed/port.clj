@@ -110,6 +110,27 @@
 (defn embed-text [collection-name text]
   (-embed-text (current) collection-name text))
 
+(defonce ^:private -iembedderquery-defined? (atom false))
+
+(when (compare-and-set! -iembedderquery-defined? false true)
+  (defprotocol IEmbedderQuery
+    "Optional extension of IEmbedder: embed the text of a QUERY shaped with a
+     named query template. The host decides whether the collection's model
+     takes the template."
+    (-embed-query [this collection-name template text]
+      "collection+template+text => vec (may throw)")))
+
+(defn embed-query
+  "Embed the query TEXT for COLLECTION-NAME. With a nil TEMPLATE, or an
+   installed embedder that knows no templates, this is `embed-text`."
+  [collection-name template text]
+  (let [e (current)]
+    (if (and template (satisfies? IEmbedderQuery e))
+      (-embed-query e collection-name template text)
+      (-embed-text e collection-name text))))
+
+(m/=> embed-query [:=> [:cat :string [:maybe :keyword] :string] :any])
+
 (defn routing-for-type [memory-type]
   (-routing-for-type (current) memory-type))
 
