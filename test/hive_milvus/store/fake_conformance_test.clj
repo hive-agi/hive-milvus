@@ -138,6 +138,29 @@
       (is (= ["b" "c"] (filtered-ids "id == \"b\" or id == \"c\" and not type == \"note\"")))
       (is (= ["c"] (filtered-ids "(id == \"b\" or id == \"c\") and not (type == \"note\")"))))))
 
+(deftest tag-filters-match-whole-tags
+  (let [row  (fn [id tags] {:id id :type "note" :expires "" :tags (schema/tags->str tags)})
+        rows [(row "a" ["carto"])
+              (row "b" ["carto-lab" "sandbox"])
+              (row "c" ["tool:carto_search"])
+              (row "d" ["url:https://example.org/x" "scope:project:hive"])
+              (row "e" ["scope:project:hive-store"])
+              (row "f" ["say \"hi\"" "a\\b" "caf\u00e9"])]
+        ids  (fn [opts] (mapv :id (scalar-rows rows {:filter (schema/build-filter-expr opts)})))]
+    (testing "an excluded tag hides only the entries that carry it"
+      (is (= ["b" "c" "d" "e" "f"] (ids {:exclude-tags ["carto"]})))
+      (is (= ["a" "c" "d" "e" "f"] (ids {:exclude-tags ["carto-lab"]}))))
+    (testing "a required tag does not match a longer tag"
+      (is (= ["a"] (ids {:tags ["carto"]})))
+      (is (= ["d"] (ids {:tags ["scope:project:hive"]}))))
+    (testing "characters JSON escapes are matched in their stored form"
+      (is (= ["d"] (ids {:tags ["url:https://example.org/x"]})))
+      (is (= ["f"] (ids {:tags ["say \"hi\""]})))
+      (is (= ["f"] (ids {:tags ["a\\b"]})))
+      (is (= ["f"] (ids {:tags ["caf\u00e9"]}))))
+    (testing "a keyword tag matches the string it is stored as"
+      (is (= ["a"] (ids {:tags [:carto]}))))))
+
 (deftest every-case-is-classified-once
   (let [all  (set conformance/case-ids)
         gaps (set (keys fake-gaps))]
