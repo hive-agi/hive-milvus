@@ -9,7 +9,8 @@
             [hive-milvus.store.entries :as entries]
             [hive-milvus.store.guard :as guard]
             [hive-milvus.test-isolation :as iso]
-            [hive-spi.memory.ports :as ports]))
+            [hive-spi.memory.ports :as ports]
+            [clojure.string :as str]))
 
 (def ^:private restore (atom nil))
 
@@ -57,6 +58,25 @@
         id (ports/add-entry! s {:id "small" :type :note :content "fits"})]
     (is (= "small" id))
     (is (= "fits" (:content (ports/get-entry s "small"))))))
+
+(deftest oversize-update-is-refused-not-sent
+  (let [s   (fake-store)
+        _   (ports/add-entry! s {:id "hub" :type :note :content "fits"})
+        res (ports/update-entry! s "hub" {:content too-long})]
+    (is (= :milvus/payload-too-large (:error res)))
+    (is (= "hub" (:id res)))
+    (is (false? (:reconnecting? res)) "permanent: a retry cannot make it fit")
+    (is (= [{:field :content :bytes (count too-long)
+             :limit (:content guard/varchar-limits)}]
+           (get-in res [:detail :oversize])))
+    (is (str/includes? (str (get-in res [:detail :message]))
+                       "content is 65536 bytes, limit 65535"))
+    (is (= 4 (count (:content (ports/get-entry s "hub")))) "the stored entry is untouched"))
+  (testing "an update that fits still lands"
+    (let [s (fake-store)]
+      (ports/add-entry! s {:id "hub" :type :note :content "fits"})
+      (is (= "longer" (:content (ports/update-entry! s "hub" {:content "longer"}))))
+      (is (= "longer" (:content (ports/get-entry s "hub")))))))
 
 (deftest batch-refuses-only-the-oversize-entry
   (let [s   (fake-store)
