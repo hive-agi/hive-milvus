@@ -15,7 +15,8 @@
   (:require [hive-dsl.result :as r]
             [hive-cppb.core :as cppb]
             [hive-milvus.embedder :as embedder]
-            [hive-milvus.store.schema :as schema]))
+            [hive-milvus.store.schema :as schema]
+            [hive-milvus.store.guard :as guard]))
 
 (defn vector-still-valid?
   "True when the vector stored for `:existing` is the one `:entry` would get:
@@ -39,19 +40,25 @@
    Bundle in:  {:entry e :target-coll s :kept-embedding v? …}
    Bundle out: same plus {:embedding v :record m}
 
-   Returns r/err :embedder/* on embed failure (propagated from
+   Returns r/err :milvus/payload-too-large, with `:oversize` and a `:message`
+   naming field, size and limit, for an entry the schema cannot hold
+   (`guard/refusal`); it is neither embedded nor sent. Returns r/err
+   :embedder/* on embed failure (propagated from
    `hive-milvus.embedder/embed-for-entry`)."
   [{:keys [entry target-coll kept-embedding] :as bundle}]
-  (let [emb-res (if (seq kept-embedding)
-                  (r/ok kept-embedding)
-                  (embedder/usable-embedding
-                   (embedder/embed-for-entry entry target-coll) target-coll entry))]
-    (if (r/ok? emb-res)
-      (let [embedding (:ok emb-res)
-            record    (schema/entry->record-pure entry target-coll embedding)]
-        (r/ok (assoc bundle
-                     :embedding embedding
-                     :record    record)))
-      ;; Propagate the embedder's err shape verbatim so the pipeline
-      ;; surfaces the original category to callers.
-      emb-res)))
+  (if-let [refused (guard/refusal (schema/entry->scalars entry))]
+    (r/err (:error refused) {:oversize (:oversize refused)
+                             :message  (first (:errors refused))})
+    (let [emb-res (if (seq kept-embedding)
+                    (r/ok kept-embedding)
+                    (embedder/usable-embedding
+                     (embedder/embed-for-entry entry target-coll) target-coll entry))]
+      (if (r/ok? emb-res)
+        (let [embedding (:ok emb-res)
+              record    (schema/entry->record-pure entry target-coll embedding)]
+          (r/ok (assoc bundle
+                       :embedding embedding
+                       :record    record)))
+        ;; Propagate the embedder's err shape verbatim so the pipeline
+        ;; surfaces the original category to callers.
+        emb-res))))
